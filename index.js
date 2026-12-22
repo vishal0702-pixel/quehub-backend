@@ -115,8 +115,8 @@ app.use((err, req, res, next) => {
 });
 
 if (require.main === module && !process.env.VERCEL) {
-  const PORT = process.env.PORT_NUMBER || process.env.PORT || 3000;
-  app.listen(PORT, () => {
+  const PORT = process.env.PORT || process.env.PORT_NUMBER || 3000;
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`QueHUB API running on http://localhost:${PORT}`);
     ensureConnections()
       .then(() => {
