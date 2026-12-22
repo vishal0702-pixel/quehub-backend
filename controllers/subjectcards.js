@@ -1,46 +1,50 @@
-const Subject = require("../models/subject");
-const Year = require ("../models/year")
+const Subject = require('../models/subject');
+const Year = require('../models/year');
 
 const addsubject = async (req, res) => {
-  try { 
-    console.log(req.body);
-    const { subjectname, year } = req.body;
-  
+  try {
+    const { subjectname, year } = req.body || {};
+
     if (!subjectname || !year) {
-      return res.status(400).send("Invalid subject name or year ID");
+      return res.status(400).json({ message: 'subjectname and year ID are required' });
     }
 
-    const newSubject = await Subject.create({ subjectname, year });
+    const newSubject = await Subject.create({
+      subjectname: String(subjectname).trim(),
+      year,
+    });
 
-    res.status(201).json({ message: "Subject added successfully", newSubject });
-
+    return res.status(201).json({ message: 'Subject added successfully', newSubject });
   } catch (err) {
-    console.error("Error: " + err);
-    res.status(500).send("Server error");
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'Subject already exists' });
+    }
+    console.error('Error adding subject:', err.message);
+    return res.status(500).json({ message: err.message || 'Server error' });
   }
 };
 
-const getsubject = async(req,res)=>{ 
+const getsubject = async (req, res) => {
+  try {
+    const year = decodeURIComponent(req.params.year || '').trim();
+    if (!year) {
+      return res.status(400).json({ message: 'Year parameter is required' });
+    }
 
-    try{
- const{year} = req.params ; 
+    const academicyear = await Year.findOne({ year });
+    if (!academicyear) {
+      return res.status(404).json({ message: 'Academic year not found' });
+    }
 
- const acdemicyear = await Year.findOne({year}) ;
+    const subjects = await Subject.find({ year: academicyear._id })
+      .populate('year', 'year')
+      .sort({ subjectname: 1 });
 
- const subjects = await Subject.find({year : acdemicyear._id}).populate("year", "year")
+    return res.status(200).json(subjects);
+  } catch (err) {
+    console.error('Error fetching subjects:', err.message);
+    return res.status(500).json({ message: 'Failed to fetch subjects' });
+  }
+};
 
- res.json(subjects);}
- catch(err){
-    res.send("subject  not  found");
-    console.log("Error" + err)
- }
-
-}
-
-module.exports = {addsubject,getsubject};
-
-
-
-
-
-
+module.exports = { addsubject, getsubject };

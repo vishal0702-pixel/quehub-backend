@@ -1,111 +1,144 @@
-const  User = require('../models/user');
-const validate =  require('../utils/valitor');
-require('dotenv').config();
-const bcrypt = require ('bcrypt');
-const jwt = require ('jsonwebtoken');
-const usermiddleware = require("../middleware/usermiddleware")
-const redisclient =  require("../config/redis_db")
+const path = require('path');
+const User = require('../models/user');
+const validate = require('../utils/valitor');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
+const redisclient = require('../config/redis_db');
 
+const isProduction = () =>
+  process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
 
+const getCookieOptions = () => ({
+  maxAge: 60 * 60 * 1000,
+  httpOnly: true,
+  secure: isProduction(),
+  sameSite: isProduction() ? 'none' : 'lax',
+  path: '/',
+});
 
+const getClearCookieOptions = () => ({
+  httpOnly: true,
+  secure: isProduction(),
+  sameSite: isProduction() ? 'none' : 'lax',
+  path: '/',
+});
 
-const register = async(req,res)=>{
- try {    //valitaion all  the things
+const formatUser = (user) => ({
+  id: user._id,
+  firstname: user.firstname,
+  emailID: user.emailID,
+  role: user.role,
+});
+
+const register = async (req, res) => {
+  try {
     validate(req.body);
 
-    const {firstname, password , emailID } = req.body;
+    const firstname = req.body.firstname.trim();
+    const emailID = req.body.emailID.trim().toLowerCase();
+    const password = req.body.password;
 
-    // hashing of password 
+    const existingUser = await User.findOne({ emailID });
+    if (existingUser) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
 
-     req.body.password = await bcrypt.hash(password ,10);
-     req.body.role ="user";
+    if (!process.env.JWT_TOKEN_KEY) {
+      return res.status(500).json({ message: 'Server configuration error' });
+    }
 
+    const hashedPassword = await bcrypt.hash(password, 10);
 
-    const user =  await User.create(req.body);
+    const user = await User.create({
+      firstname,
+      emailID,
+      password: hashedPassword,
+      role: 'user',
+    });
 
-         //creating  token  for  user  access
-     const  token = jwt.sign({ _id:user._id, emailID:emailID , role:"user"},process.env.JWT_TOKEN_KEY,{expiresIn:60*60});
-       const result = {
-        firstname: user.firstname,
-        emailID : user.emailID,
-        id  : user._id,
-        password :user.password}
-     res.cookie('token', token ,{maxAge:60*60*1000} );
-     res.status(201).json(
-      {
-        user:result,
-        message : "register succesfully"
-      }
-     )
+    const token = jwt.sign(
+      { _id: user._id, emailID: user.emailID, role: user.role },
+      process.env.JWT_TOKEN_KEY,
+      { expiresIn: '1h' }
+    );
 
-     console.log("Incoming data:", req.body);
+    res.cookie('token', token, getCookieOptions());
 
-
- }catch (Error) {
-   console.error("Register Error:", Error.message);
-   res.status(400).send("Error: " + Error.message);
-}
-
-}
-
+    return res.status(201).json({
+      user: formatUser(user),
+      message: 'Registered successfully',
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
+    return res.status(400).json({ message: err.message || 'Registration failed' });
+  }
+};
 
 const login = async (req, res) => {
   try {
-    const { emailID, password } = req.body;
+    const rawEmail = req.body?.emailID;
+    const password = req.body?.password;
 
-    if (!emailID || !password) {
-      return res.status(400).json({ message: "Email and password are required" });
+    if (!rawEmail || !password || typeof rawEmail !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ message: 'Email and password are required' });
     }
+
+    const emailID = rawEmail.trim().toLowerCase();
 
     const user = await User.findOne({ emailID });
     if (!user) {
-      return res.status(404).json({ message: "User not found" });
+      return res.status(401).json({ message: 'Invalid email or password' });
     }
 
     const match = await bcrypt.compare(password, user.password);
     if (!match) {
-      return res.status(401).json({ message: "Invalid password" });
+      return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    // Create token
+    if (!process.env.JWT_TOKEN_KEY) {
+      return res.status(500).json({ message: 'Server configuration error' });
+    }
+
     const token = jwt.sign(
       { _id: user._id, emailID: user.emailID, role: user.role },
       process.env.JWT_TOKEN_KEY,
-      { expiresIn: "1h" }
+      { expiresIn: '1h' }
     );
 
-    res.cookie("token", token, { maxAge: 60 * 60 * 1000, httpOnly: true });
-
-    const result = {
-      firstname: user.firstname,
-      emailID: user.emailID,
-      id: user._id,
-    };
+    res.cookie('token', token, getCookieOptions());
 
     return res.status(200).json({
-      user: result,
-      message: "Login successful",
+      user: formatUser(user),
+      message: 'Login successful',
     });
   } catch (err) {
-    return res.status(500).json({ message: err.message });
+    console.error('Login error:', err.message);
+    return res.status(500).json({ message: 'Unable to log in. Please try again.' });
   }
 };
 
-const logout = async(req,res)=>{
+const logout = async (req, res) => {
+  try {
+    const token = req.cookies?.token;
 
-  const {token} = req.cookies ;
+    if (token && redisclient.isOpen) {
+      const payload = jwt.decode(token);
+      if (payload && payload.exp && payload.exp > Math.floor(Date.now() / 1000)) {
+        await redisclient.set(`token:${token}`, 'blocked');
+        await redisclient.expireAt(`token:${token}`, payload.exp);
+      }
+    }
 
-  const payload = jwt.decode(token);
-
-  await redisclient.set(`token:${token}`, "blocked");
-  await redisclient.expireAt(`token:${token}`, payload.exp);
-
-  res.cookie("token" , null ,{ expires:new Date(Date.now())} );
-  res.send("logged out  successfully");
-
-
-
+    res.clearCookie('token', getClearCookieOptions());
+    return res.status(200).json({ message: 'Logged out successfully' });
+  } catch (err) {
+    console.error('Logout error:', err.message);
+    res.clearCookie('token', getClearCookieOptions());
+    return res.status(200).json({ message: 'Logged out successfully' });
+  }
 };
 
-
-module.exports = { register , login , logout } 
+module.exports = { register, login, logout };
